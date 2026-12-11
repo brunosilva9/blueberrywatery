@@ -1,326 +1,268 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import './App.css';
-
-const API_BASE = import.meta.env.VITE_API_BASE ?? 'https://blueberry-proxy.onrender.com';
-const SLOW_HINT_MS = 6000;
+import { useMemo, useState } from 'react';
+import {
+  RUT_RE,
+  buildDays,
+  buildSpecies,
+  buildStats,
+  foldTail,
+  formatInt,
+  formatKg,
+  parseRutList,
+} from './lib/cosecha.js';
+import { useCosecha } from './lib/useCosecha.js';
+import { ColumnChart } from './components/ColumnChart.jsx';
+import { RankedBars } from './components/RankedBars.jsx';
+import { DayDialog } from './components/DayDialog.jsx';
+import { Hero, StatTile } from './components/StatTile.jsx';
 
 const DEFAULT_RUTS = ['10594465-9', '11429466-7', '11594901-2', '11707665-2'];
-
-const kg = (n) => `${n.toFixed(2)} kg`;
 
 const usePersistedRuts = () => {
   const [ruts, setRuts] = useState(() => {
     try {
-      const saved = localStorage.getItem('rutdvArray');
-      const parsed = saved ? JSON.parse(saved) : null;
-      return Array.isArray(parsed) && parsed.length ? parsed : DEFAULT_RUTS;
+      const saved = JSON.parse(localStorage.getItem('rutdvArray') ?? 'null');
+      return Array.isArray(saved) && saved.length ? saved : DEFAULT_RUTS;
     } catch {
       return DEFAULT_RUTS;
     }
   });
 
-  const update = useCallback((next) => {
-    setRuts(next);
-    localStorage.setItem('rutdvArray', JSON.stringify(next));
-  }, []);
-
-  return [ruts, update];
-};
-
-// Una sola peticion al proxy: el espaciado entre consultas al sitio vive alla.
-const useCosecha = (rutKey) => {
-  const [state, setState] = useState({
-    workers: [],
-    errors: [],
-    fetchedAt: null,
-    loading: true,
-    slow: false,
-    error: null,
-  });
-  const [reloads, setReloads] = useState(0);
-  const abortRef = useRef(null);
-
-  useEffect(() => {
-    if (!rutKey) {
-      setState({ workers: [], errors: [], fetchedAt: null, loading: false, slow: false, error: null });
-      return undefined;
-    }
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setState((prev) => ({ ...prev, loading: true, slow: false, error: null }));
-
-    const slowTimer = setTimeout(
-      () => setState((prev) => (prev.loading ? { ...prev, slow: true } : prev)),
-      SLOW_HINT_MS,
-    );
-
-    (async () => {
+  return [
+    ruts,
+    (next) => {
+      setRuts(next);
       try {
-        const url = `${API_BASE}/cosecha?ruts=${encodeURIComponent(rutKey)}`;
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok) throw new Error(`El proxy respondio ${response.status}`);
-
-        const { workers = [], errors = [], fetchedAt = null } = await response.json();
-        setState({ workers, errors, fetchedAt, loading: false, slow: false, error: null });
-      } catch (err) {
-        if (err.name === 'AbortError') return;
-        console.error('Error al cargar datos:', err);
-        setState((prev) => ({ ...prev, loading: false, slow: false, error: err.message }));
-      } finally {
-        clearTimeout(slowTimer);
-      }
-    })();
-
-    return () => {
-      clearTimeout(slowTimer);
-      controller.abort();
-    };
-  }, [rutKey, reloads]);
-
-  const refetch = useCallback(() => setReloads((n) => n + 1), []);
-
-  return { ...state, refetch };
+        localStorage.setItem('rutdvArray', JSON.stringify(next));
+      } catch { /* sin localStorage: queda solo en memoria */ }
+    },
+  ];
 };
 
-// { iso: { date, totalWeight, workers: [nombres] } }
-export const buildSummary = (workers) => {
-  const summary = {};
-  workers.forEach((worker) => {
-    worker.rows.forEach((row) => {
-      const day = (summary[row.iso] ??= { date: row.date, totalWeight: 0, workers: [] });
-      day.totalWeight += row.kilos;
-      if (!day.workers.includes(worker.name)) day.workers.push(worker.name);
-    });
-  });
-  return summary;
-};
-
-const DayDetails = ({ day, onClose }) => {
-  const ref = useRef(null);
-
-  useEffect(() => {
-    const dialog = ref.current;
-    dialog?.showModal();
-    return () => dialog?.close();
-  }, []);
-
-  return (
-    <dialog ref={ref} className="day-dialog" onClose={onClose}>
-      <h5>Detalle del {day.date}</h5>
-      <p>
-        <strong>Kilos totales:</strong> {kg(day.totalWeight)}
-      </p>
-      <p>
-        <strong>Trabajadores ({day.workers.length}):</strong> {day.workers.join(', ')}
-      </p>
-      <button type="button" className="btn btn-secondary" onClick={() => ref.current?.close()}>
-        Cerrar
-      </button>
-    </dialog>
-  );
-};
-
-const SummaryTable = ({ workers }) => {
-  const summary = useMemo(() => buildSummary(workers), [workers]);
-  const [selected, setSelected] = useState(null);
-
-  // iso es YYYY-MM-DD, asi que ordena bien como texto
-  const days = useMemo(() => Object.keys(summary).sort(), [summary]);
-  const total = useMemo(
-    () => days.reduce((sum, iso) => sum + summary[iso].totalWeight, 0),
-    [days, summary],
-  );
-
-  if (!days.length) return <p className="empty">Sin datos de cosecha para estos RUTs.</p>;
-
-  return (
-    <>
-      <table className="summary-table">
-        <thead>
-          <tr>
-            <th>Fecha</th>
-            <th>Kilos</th>
-            <th>Trabajadores</th>
-          </tr>
-        </thead>
-        <tbody>
-          {days.map((iso) => (
-            <tr key={iso} onClick={() => setSelected(iso)} title="Ver detalle">
-              <td>{summary[iso].date}</td>
-              <td>{summary[iso].totalWeight.toFixed(2)}</td>
-              <td>{summary[iso].workers.length}</td>
-            </tr>
-          ))}
-        </tbody>
-        <tfoot>
-          <tr>
-            <th>Total</th>
-            <th>{total.toFixed(2)}</th>
-            <th />
-          </tr>
-        </tfoot>
-      </table>
-
-      {selected && <DayDetails day={summary[selected]} onClose={() => setSelected(null)} />}
-    </>
-  );
-};
-
-const WorkerView = ({ workers }) => {
-  const [rutdv, setRutdv] = useState('');
-  const worker = workers.find((w) => w.rutdv === rutdv);
-
-  return (
-    <div className="worker-view">
-      <select value={rutdv} onChange={(e) => setRutdv(e.target.value)} className="form-select">
-        <option value="" disabled>
-          Elige un trabajador
-        </option>
-        {workers.map((w) => (
-          <option key={w.rutdv} value={w.rutdv}>
-            {w.name}
-          </option>
-        ))}
-      </select>
-
-      {worker && (
-        <div className="worker-details">
-          <table>
-            <thead>
-              <tr>
-                <th>Sem.</th>
-                <th>Fecha</th>
-                <th>Especie</th>
-                <th>Cajas</th>
-                <th>Kilos</th>
-              </tr>
-            </thead>
-            <tbody>
-              {worker.rows.map((row, i) => (
-                <tr key={`${row.iso}-${row.species}-${i}`}>
-                  <td>{row.week ?? '-'}</td>
-                  <td>{row.date}</td>
-                  <td>{row.species}</td>
-                  <td>{row.boxes}</td>
-                  <td>{row.kilos.toFixed(2)}</td>
-                </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr>
-                <th colSpan={4}>Total</th>
-                <th>{worker.total.toFixed(2)}</th>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      )}
-    </div>
-  );
+const haceRato = (ts) => {
+  if (!ts) return null;
+  const min = Math.floor((Date.now() - ts) / 60000);
+  if (min < 1) return 'recien';
+  if (min < 60) return `hace ${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `hace ${h} h`;
+  return `hace ${Math.floor(h / 24)} d`;
 };
 
 const App = () => {
-  const [view, setView] = useState('general');
   const [ruts, setRuts] = usePersistedRuts();
-  const [draft, setDraft] = useState(() => ruts.join(', '));
-
   const rutKey = ruts.join(',');
-  const { workers, errors, fetchedAt, loading, slow, error, refetch } = useCosecha(rutKey);
+  const { workers, errors, cachedAt, loading, stale, slow, error, refetch } = useCosecha(rutKey);
 
-  const applyDraft = () => {
-    const cleaned = [
-      ...new Set(
-        draft
-          .split(/[,\n;]/)
-          .map((r) => r.replace(/[.'"\s]/g, '').trim())
-          .filter(Boolean),
-      ),
-    ];
-    setDraft(cleaned.join(', '));
-    if (cleaned.join(',') === rutKey) refetch();
-    else setRuts(cleaned);
+  const [foco, setFoco] = useState('');       // '' = todos
+  const [draft, setDraft] = useState(() => ruts.join(', '));
+  const [dia, setDia] = useState(null);
+
+  const activos = useMemo(
+    () => (foco ? workers.filter((w) => w.rutdv === foco) : workers),
+    [workers, foco],
+  );
+  const days = useMemo(() => buildDays(activos), [activos]);
+  const species = useMemo(() => foldTail(buildSpecies(activos)), [activos]);
+  const stats = useMemo(() => buildStats(activos, days), [activos, days]);
+
+  const unico = activos.length === 1 ? activos[0] : null;
+  const invalidos = parseRutList(draft).filter((r) => !RUT_RE.test(r));
+
+  const aplicar = () => {
+    const limpios = parseRutList(draft);
+    setDraft(limpios.join(', '));
+    if (limpios.join(',') === rutKey) refetch();
+    else setRuts(limpios);
   };
 
-  return (
-    <div className="App">
-      <div className="app-container">
-        <header>
-          <h1>Cosecha arandanos</h1>
-          {fetchedAt && (
-            <p className="fetched-at">
-              Datos de {new Date(fetchedAt).toLocaleString('es-CL')}
-            </p>
-          )}
-        </header>
+  const primeraCarga = loading && !stale && !workers.length;
 
-        <div className="rut-editor">
-          <label htmlFor="ruts">RUTs (separados por coma)</label>
-          <textarea
-            id="ruts"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            rows={3}
-            spellCheck={false}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="none"
-          />
-          <button type="button" className="btn btn-primary" onClick={applyDraft} disabled={loading}>
-            {loading ? 'Cargando...' : 'Actualizar datos'}
+  return (
+    <div className="app">
+      <header className="cabecera">
+        <div>
+          <h1>Cosecha arándanos</h1>
+          <p className="sub">
+            Temporada 2026 · Frutos La Aguada
+            {cachedAt && <> · actualizado {haceRato(cachedAt)}</>}
+          </p>
+        </div>
+        <button type="button" className="btn btn-icono" onClick={refetch} disabled={loading}>
+          {loading ? 'Actualizando…' : '↻ Actualizar'}
+        </button>
+      </header>
+
+      {error && (
+        <div className="aviso aviso-error" role="alert">
+          <span>No se pudieron cargar los datos: {error}</span>
+          {stale && <span className="aviso-nota">Se muestran los últimos datos guardados.</span>}
+          <button type="button" className="btn btn-chico" onClick={refetch}>
+            Reintentar
           </button>
         </div>
+      )}
 
-        {loading && (
-          <div className="loading">
-            Cargando datos...
-            {slow && <span className="hint"> el servidor estaba dormido, puede tardar ~50 s</span>}
-          </div>
-        )}
-
-        {error && (
-          <div className="error">
-            No se pudieron cargar los datos: {error}
-            <button type="button" className="btn btn-sm btn-outline-danger" onClick={refetch}>
-              Reintentar
-            </button>
-          </div>
-        )}
-
-        {!loading && !error && (
-          <>
-            {errors.length > 0 && (
-              <ul className="warnings">
-                {errors.map((e) => (
-                  <li key={e.rutdv}>
-                    {e.rutdv}: {e.error}
-                  </li>
+      {primeraCarga ? (
+        <div className="cargando">
+          <span className="spinner" aria-hidden="true" />
+          Cargando cosecha…
+          {slow && <span className="hint">el servidor estaba dormido, puede tardar hasta un minuto</span>}
+        </div>
+      ) : (
+        <main className={loading && stale ? 'revalidando' : undefined}>
+          {/* una sola fila de filtros, sobre todo lo que acota */}
+          <div className="filtros">
+            <label>
+              Trabajador
+              <select value={foco} onChange={(e) => setFoco(e.target.value)}>
+                <option value="">Todos ({workers.length})</option>
+                {workers.map((w) => (
+                  <option key={w.rutdv} value={w.rutdv}>
+                    {w.name}
+                  </option>
                 ))}
-              </ul>
-            )}
-
-            <div className="view-selector">
-              <select
-                value={view}
-                onChange={(e) => setView(e.target.value)}
-                aria-label="Seleccionar vista"
-                className="form-select"
-              >
-                <option value="general">Vista general</option>
-                <option value="specific">Vista por trabajador</option>
               </select>
-            </div>
+            </label>
 
-            <div className="view-content">
-              {view === 'general' ? (
-                <SummaryTable workers={workers} />
-              ) : (
-                <WorkerView workers={workers} />
-              )}
-            </div>
-          </>
-        )}
-      </div>
+            <details className="editor">
+              <summary>RUTs ({ruts.length})</summary>
+              <div className="editor-cuerpo">
+                <textarea
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  rows={3}
+                  spellCheck={false}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  aria-label="RUTs separados por coma"
+                />
+                {invalidos.length > 0 && (
+                  <p className="editor-aviso">Formato inválido: {invalidos.join(', ')}</p>
+                )}
+                <button type="button" className="btn" onClick={aplicar} disabled={loading}>
+                  Aplicar
+                </button>
+              </div>
+            </details>
+          </div>
+
+          {errors.length > 0 && (
+            <ul className="aviso aviso-ojo">
+              {errors.map((e) => (
+                <li key={e.rutdv}>
+                  <code>{e.rutdv}</code> {e.error}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {!activos.length ? (
+            <p className="vacio">No hay datos de cosecha para estos RUTs.</p>
+          ) : (
+            <>
+              <section className="kpis">
+                <Hero
+                  label={unico ? `Kilos de ${unico.name}` : 'Kilos totales'}
+                  value={formatKg(stats.totalKilos)}
+                  sub={`${formatInt(stats.totalBoxes)} cajas`}
+                />
+                <StatTile label="Días de cosecha" value={formatInt(stats.days)} />
+                <StatTile
+                  label={unico ? 'Promedio por día' : 'Trabajadores'}
+                  value={unico ? formatKg(stats.avgPerDay) : formatInt(stats.workers)}
+                  sub={unico ? undefined : `${formatKg(stats.avgPerDay)} por día`}
+                />
+                <StatTile
+                  label="Mejor día"
+                  value={stats.bestDay ? formatKg(stats.bestDay.kilos) : '—'}
+                  sub={stats.bestDay?.date}
+                />
+              </section>
+
+              <section className="tarjeta">
+                <h2>Kilos por día</h2>
+                <p className="tarjeta-sub">Toca una columna para ver el detalle del día.</p>
+                <ColumnChart days={days} onSelectDay={setDia} />
+              </section>
+
+              <section className="tarjeta">
+                <h2>Kilos por especie</h2>
+                <RankedBars items={species} total={stats.totalKilos} />
+              </section>
+
+              <section className="tarjeta">
+                <h2>{unico ? 'Detalle de cosecha' : 'Detalle por día'}</h2>
+                <div className="tabla-scroll">
+                  {unico ? (
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Fecha</th>
+                          <th>Sem.</th>
+                          <th>Especie</th>
+                          <th className="num">Cajas</th>
+                          <th className="num">Kilos</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {[...unico.rows]
+                          .sort((a, b) => a.iso.localeCompare(b.iso))
+                          .map((r, i) => (
+                            <tr key={`${r.iso}-${r.species}-${i}`}>
+                              <td>{r.date}</td>
+                              <td>{r.week ?? '—'}</td>
+                              <td>{r.species}</td>
+                              <td className="num">{r.boxes}</td>
+                              <td className="num">{r.kilos.toFixed(2)}</td>
+                            </tr>
+                          ))}
+                      </tbody>
+                      <tfoot>
+                        <tr>
+                          <th colSpan={3}>Total</th>
+                          <th className="num">{formatInt(stats.totalBoxes)}</th>
+                          <th className="num">{stats.totalKilos.toFixed(2)}</th>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  ) : (
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Fecha</th>
+                          <th className="num">Kilos</th>
+                          <th className="num">Cajas</th>
+                          <th className="num">Trabajadores</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {days.map((d) => (
+                          <tr key={d.iso} onClick={() => setDia(d)} className="clicable">
+                            <td>{d.date}</td>
+                            <td className="num">{d.kilos.toFixed(2)}</td>
+                            <td className="num">{d.boxes}</td>
+                            <td className="num">{d.workers.length}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr>
+                          <th>Total</th>
+                          <th className="num">{stats.totalKilos.toFixed(2)}</th>
+                          <th className="num">{formatInt(stats.totalBoxes)}</th>
+                          <th />
+                        </tr>
+                      </tfoot>
+                    </table>
+                  )}
+                </div>
+              </section>
+            </>
+          )}
+        </main>
+      )}
+
+      {dia && <DayDialog day={dia} onClose={() => setDia(null)} />}
     </div>
   );
 };
